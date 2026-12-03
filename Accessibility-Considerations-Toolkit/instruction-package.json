@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "include": [
+    "considerations/*.md",
+    "schemas/*.yaml",
+    "schemas/*.json",
+    "heuristics/*.md",
+    "methodology/*.md",
+    "standards/*.md",
+    "LICENSE.txt"
+  ],
+  "readme": "release/README.md",
+  "required": [
+    "LICENSE.txt",
+    "methodology/licensing.md",
+    "methodology/responsible-consideration-use.md",
+    "methodology/consideration-interpretation.md",
+    "considerations/_shared-considerations.md",
+    "schemas/_shared-considerations.yaml",
+    "schemas/consideration.schema.json",
+    "schemas/consideration-stub.schema.json"
+  ]
+}

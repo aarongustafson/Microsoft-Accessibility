@@ -16,6 +16,7 @@
 /Accessibility-Considerations-Toolkit/README.md @aarongustafson @ferbonnin
 /Accessibility-Considerations-Toolkit/CONTRIBUTING.md @aarongustafson @ferbonnin
 /.github/workflows/act-validate.yml @aarongustafson @ferbonnin
+/.github/workflows/act-release.yml @aarongustafson @ferbonnin
 /.github/instructions/act.instructions.md @aarongustafson @ferbonnin
 /.github/skills/consideration-to-schema/ @aarongustafson @ferbonnin
 /.github/CODEOWNERS @aarongustafson @ferbonnin

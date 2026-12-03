@@ -5,6 +5,7 @@ on:
     paths:
       - 'Accessibility-Considerations-Toolkit/**'
       - '.github/workflows/act-validate.yml'
+      - '.github/workflows/act-release.yml'
       - '.github/instructions/act.instructions.md'
       - '.github/skills/consideration-to-schema/**'
       - '.github/CODEOWNERS'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'Accessibility-Considerations-Toolkit/**'
       - '.github/workflows/act-validate.yml'
+      - '.github/workflows/act-release.yml'
       - '.github/instructions/act.instructions.md'
       - '.github/skills/consideration-to-schema/**'
       - '.github/CODEOWNERS'

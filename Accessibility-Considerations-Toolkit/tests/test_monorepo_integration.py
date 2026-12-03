@@ -56,6 +56,7 @@ def test_workflow_path_filters_cover_act_but_not_windows_changes(event):
     expected = {
         "Accessibility-Considerations-Toolkit/**",
         ".github/workflows/act-validate.yml",
+        ".github/workflows/act-release.yml",
         ".github/instructions/act.instructions.md",
         ".github/skills/consideration-to-schema/**",
         ".github/CODEOWNERS",
@@ -70,6 +71,7 @@ def test_workflow_path_filters_cover_act_but_not_windows_changes(event):
         ".github/skills/consideration-to-schema/SKILL.md",
         ".github/instructions/act.instructions.md",
         ".github/workflows/act-validate.yml",
+        ".github/workflows/act-release.yml",
         ".github/CODEOWNERS",
         ".github/PULL_REQUEST_TEMPLATE.md",
     ):
@@ -135,3 +137,34 @@ def test_markdown_formatter_is_pinned_and_scoped_to_resource():
         assert "../.github/instructions/act.instructions.md" in command
         assert "Maximize-All-Windows" not in command
         assert "--config .prettierrc.json" in command
+
+
+def test_release_workflow_separates_preview_builds_from_draft_publication():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/act-release.yml").read_text(), Loader=yaml.BaseLoader,
+    )
+    assert workflow["on"]["push"]["tags"] == ["act-v*"]
+    assert set(workflow["on"]) == {"push", "workflow_dispatch"}
+    assert workflow["permissions"] == {"contents": "read"}
+    build = workflow["jobs"]["build"]
+    assert "permissions" not in build
+    assert build["defaults"]["run"]["working-directory"] == RESOURCE.name
+    assert build["steps"][0]["with"]["persist-credentials"] == "false"
+    commands = "\n".join(step.get("run", "") for step in build["steps"])
+    assert "git merge-base --is-ancestor HEAD origin/main" in commands
+    assert "cmp " in commands and "sha256sum --check SHA256SUMS" in commands
+    release = workflow["jobs"]["draft-release"]
+    assert "github.event_name == 'push'" in release["if"]
+    assert "refs/tags/act-v" in release["if"]
+    assert release["needs"] == "build"
+    assert release["permissions"] == {"contents": "write"}
+    publish = release["steps"][-1]
+    assert "--verify-tag --draft --latest=false" in publish["run"]
+    assert "--clobber" not in publish["run"]
+    assert "--generate-notes" not in publish["run"]
+    assert not any("uses" in step and "checkout" in step["uses"] for step in release["steps"])
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            if "uses" in step:
+                revision = step["uses"].split("@")[1]
+                assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)

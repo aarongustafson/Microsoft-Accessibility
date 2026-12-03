@@ -1,0 +1,97 @@
+name: ACT instruction package
+
+on:
+  push:
+    tags:
+      - 'act-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: act-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        working-directory: Accessibility-Considerations-Toolkit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Select version and verify public release source
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            git merge-base --is-ancestor HEAD origin/main
+            version="${REF_NAME#act-v}"
+          else
+            version="0.0.0-preview.${GITHUB_RUN_NUMBER}"
+          fi
+          VERSION="$version" python - <<'PY'
+          import os
+          import re
+          version = os.environ["VERSION"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?", version):
+              raise SystemExit("Invalid ACT version")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"version={version}\n")
+          PY
+      - name: Install validation dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Validate source and offline behavior
+        run: |
+          python tests/validate_structure.py
+          python -m pytest tests/validate_structure.py tests -q
+          CONSIDERATION_SOURCE=schema python -m pytest tests/test_schema_loading.py tests/test_prompt_safeguards.py tests/evals/sub_agents/test_per_heuristic_loading.py -q
+      - name: Build instruction ZIP twice and compare
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python scripts/package_instructions.py --version "$VERSION" --output "$RUNNER_TEMP/act-package"
+          python scripts/package_instructions.py --version "$VERSION" --output "$RUNNER_TEMP/act-package-repeat"
+          cmp "$RUNNER_TEMP/act-package/act-instructions-$VERSION.zip" "$RUNNER_TEMP/act-package-repeat/act-instructions-$VERSION.zip"
+          (cd "$RUNNER_TEMP/act-package" && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: act-instructions
+          path: ${{ runner.temp }}/act-package/*
+          if-no-files-found: error
+
+  draft-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/act-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: act-instructions
+          path: package
+      - name: Create draft ACT release without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cd package
+          sha256sum --check SHA256SUMS
+          gh release create "$TAG" "act-instructions-$VERSION.zip" SHA256SUMS \
+            --verify-tag --draft --latest=false \
+            --title "Accessibility Considerations Toolkit $VERSION" \
+            --notes "ACT instruction-only package built from public commit $GITHUB_SHA. Download the named ZIP and SHA256SUMS; automatic source archives contain the entire monorepo. Review this draft's assets and add ACT-specific change notes before publishing."

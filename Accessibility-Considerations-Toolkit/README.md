@@ -90,6 +90,13 @@ normative coverage or standards conformance.
 
 ## How to use
 
+For a versioned, instruction-only ZIP, see the ACT assets on the
+[public releases page](https://github.com/microsoft/Microsoft-Accessibility/releases). Download
+`act-instructions-<version>.zip` and verify it against the release's `SHA256SUMS`. The automatic
+source archives contain the entire monorepo, not just ACT. See
+[ZIP release guidance](release/RELEASING.md) for package contents and the release process. Until an
+ACT release is published, use a reviewed immutable source revision.
+
 Read the relevant [considerations](considerations/) and examine the actual interface, access
 methods, and task evidence. Several topics may apply together. Do not assume unrelated capabilities
 from the selected topic or treat an available alternative as usable by everyone.
