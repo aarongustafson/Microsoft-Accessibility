@@ -152,6 +152,7 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
     assert build["steps"][0]["with"]["persist-credentials"] == "false"
     commands = "\n".join(step.get("run", "") for step in build["steps"])
     assert "git merge-base --is-ancestor HEAD origin/main" in commands
+    assert build["outputs"]["commit"] == "${{ steps.version.outputs.commit }}"
     assert "cmp " in commands and "sha256sum --check SHA256SUMS" in commands
     release = workflow["jobs"]["draft-release"]
     assert "github.event_name == 'push'" in release["if"]
@@ -159,6 +160,10 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
     assert release["needs"] == "build"
     assert release["permissions"] == {"contents": "write"}
     publish = release["steps"][-1]
+    verify = release["steps"][-2]
+    assert verify["env"]["BUILT_COMMIT"] == "${{ needs.build.outputs.commit }}"
+    assert "git ls-remote" in verify["run"] and '"refs/tags/$TAG^{}"' in verify["run"]
+    assert 'if [ "$actual" != "$BUILT_COMMIT" ]' in verify["run"]
     assert "--verify-tag --draft --latest=false" in publish["run"]
     assert "--clobber" not in publish["run"]
     assert "--generate-notes" not in publish["run"]
@@ -168,3 +173,84 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
             if "uses" in step:
                 revision = step["uses"].split("@")[1]
                 assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
+
+
+@pytest.mark.parametrize(("peeled", "success"), [
+    ("", True), ("a" * 40, True), ("b" * 40, False), ("missing", False),
+])
+def test_release_rejects_retargeted_or_missing_remote_tag(tmp_path, peeled, success):
+    import os
+    import subprocess
+
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/act-release.yml").read_text(), Loader=yaml.BaseLoader,
+    )
+    command = workflow["jobs"]["draft-release"]["steps"][-2]["run"]
+    commit = "a" * 40
+    if peeled == "missing":
+        refs = ""
+    elif peeled:
+        refs = f"{'c' * 40}\\trefs/tags/act-v1.0.0\\n{peeled}\\trefs/tags/act-v1.0.0^{{}}\\n"
+    else:
+        refs = f"{commit}\\trefs/tags/act-v1.0.0\\n"
+    mock = tmp_path / "git"
+    mock.write_text("#!/bin/sh\nprintf '%b' \"$MOCK_REFS\"\n")
+    mock.chmod(0o755)
+    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], env={
+        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "MOCK_REFS": refs,
+        "BUILT_COMMIT": commit, "GH_REPO": "example/public", "TAG": "act-v1.0.0",
+    }, capture_output=True)
+    assert (result.returncode == 0) == success
+
+
+@pytest.mark.parametrize(("version", "prerelease"), [("1.0.0", False), ("1.0.0-rc.1", True)])
+def test_release_classifies_prereleases_without_promoting_latest(tmp_path, version, prerelease):
+    import os
+    import subprocess
+
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/act-release.yml").read_text(), Loader=yaml.BaseLoader,
+    )
+    command = workflow["jobs"]["draft-release"]["steps"][-1]["run"]
+    (tmp_path / "package").mkdir()
+    for name, body in (
+        ("sha256sum", "exit 0"),
+        ("gh", "printf '%s\\n' \"$@\" > \"$ARGUMENTS\""),
+    ):
+        mock = tmp_path / name
+        mock.write_text(f"#!/bin/sh\n{body}\n")
+        mock.chmod(0o755)
+    arguments = tmp_path / "arguments"
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=tmp_path, env={
+        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ARGUMENTS": str(arguments),
+        "VERSION": version, "TAG": f"act-v{version}", "BUILT_COMMIT": "a" * 40,
+    }, check=True)
+    args = arguments.read_text().splitlines()
+    assert ("--prerelease" in args) == prerelease
+    assert "--draft" in args and "--latest=false" in args
+
+
+@pytest.mark.parametrize(("version", "success"), [("1.2.3-rc.1", True), ("١.2.3", False)])
+def test_release_version_validation_rejects_non_ascii_digits(tmp_path, version, success):
+    import os
+    import subprocess
+    import sys
+
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/act-release.yml").read_text(), Loader=yaml.BaseLoader,
+    )
+    command = next(
+        step["run"] for step in workflow["jobs"]["build"]["steps"] if step.get("id") == "version"
+    )
+    mock = tmp_path / "git"
+    mock.write_text('#!/bin/sh\nprintf "%s\\n" "$BUILT_COMMIT"\n')
+    mock.chmod(0o755)
+    (tmp_path / "python").symlink_to(sys.executable)
+    output = tmp_path / "output"
+    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], env={
+        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "EVENT": "push",
+        "REF_NAME": f"act-v{version}", "GITHUB_OUTPUT": str(output), "BUILT_COMMIT": "a" * 40,
+    }, capture_output=True)
+    assert (result.returncode == 0) == success
+    if success:
+        assert output.read_text().splitlines() == [f"version={version}", f"commit={'a' * 40}"]

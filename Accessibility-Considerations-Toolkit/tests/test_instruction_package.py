@@ -23,7 +23,9 @@ def snapshot(repo: Path, files: dict[str, bytes | tuple[str, bytes]]) -> str:
     )
     for path, entry in sorted(files.items()):
         mode, data = entry if isinstance(entry, tuple) else ("100644", entry)
-        stream += f"M {mode} inline {path}\ndata {len(data)}\n".encode() + data + b"\n"
+        stream += f"M {mode} inline {path}\ndata {len(data)}\n".encode(
+            "utf-8", errors="surrogateescape",
+        ) + data + b"\n"
     subprocess.run(["git", "-C", str(repo), "fast-import", "--quiet"], input=stream + b"\n", check=True)
     return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "main"], text=True).strip()
 
@@ -35,6 +37,7 @@ def sources():
     paths = {path for pattern in policy["include"] for path in root.glob(pattern)}
     paths |= {root / name for name in (
         "instruction-package.json", "provenance.json", policy["readme"],
+        *policy["overrides"].values(),
     )}
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths}
 
@@ -109,7 +112,49 @@ def test_incomplete_or_unsafe_packages_fail_before_output(tmp_path, sources, fai
     assert not output.exists()
 
 
-@pytest.mark.parametrize("version", ["../private", "v1.0.0", "latest", "1.0"])
+@pytest.mark.parametrize("version", ["../private", "v1.0.0", "latest", "1.0", "\u0661.0.0"])
 def test_invalid_versions_cannot_become_archive_paths(tmp_path, version):
     with pytest.raises(ValueError, match="Version must"):
         package.build(tmp_path, "HEAD", version, tmp_path / "output")
+
+
+def test_replace_refs_do_not_change_packaged_bytes(tmp_path, sources):
+    repo = tmp_path / "repo"
+    commit = snapshot(repo, sources)
+    original = package.package_files(repo, commit, "1.0.0")
+    oid = package.git(repo, "rev-parse", f"{commit}:LICENSE.txt").decode().strip()
+    replacement = subprocess.check_output(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=b"replacement\n",
+    ).decode().strip()
+    subprocess.run(["git", "-C", str(repo), "replace", oid, replacement], check=True)
+    assert package.package_files(repo, commit, "1.0.0") == original
+
+
+def test_excluded_unsafe_and_non_utf8_paths_do_not_block_package(tmp_path, sources):
+    prefix = "Accessibility-Considerations-Toolkit/"
+    files = {prefix + path: data for path, data in sources.items()}
+    files[prefix + "tests/notes:old.txt"] = b"excluded"
+    files[prefix + "tests/\udcff.txt"] = b"excluded"
+    files["Sibling/\udcff.txt"] = b"unrelated"
+    repo = tmp_path / "repo"
+    commit = snapshot(repo, files)
+    root = repo / prefix
+    root.mkdir()
+    result = package.package_files(root, commit, "1.0.0")
+    assert result["LICENSE.txt"] == sources["LICENSE.txt"]
+    assert not any("tests/" in path or "Sibling/" in path for path in result)
+
+
+def test_packaged_source_inventory_links_resolve(tmp_path, sources):
+    import posixpath
+    import re
+
+    repo = tmp_path / "repo"
+    commit = snapshot(repo, sources)
+    files = package.package_files(repo, commit, "1.0.0")
+    inventory = files["standards/sources.md"].decode()
+    assert "tests/fixtures" not in inventory
+    assert "ETSI/CEN/CENELEC" in inventory and "Nielsen" in inventory
+    for link in re.findall(r"\]\(([^)]+)\)", inventory):
+        if "://" not in link:
+            assert posixpath.normpath(posixpath.join("standards", link)) in files

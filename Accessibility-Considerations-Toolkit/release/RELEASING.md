@@ -16,6 +16,9 @@ workflows, and publishing documentation. It filters the provenance inventory to 
 rejects partially included materials and missing notices, and records the exact source commit and
 per-file SHA-256 hashes in `distribution.json`.
 
+The package-scoped [source inventory](sources.md) replaces `standards/sources.md` inside the ZIP.
+Its links are written for that final location and omit the development-fixture entry.
+
 The ZIP uses sorted entries, fixed timestamps/permissions, and uncompressed storage for reproducible
 bytes without compression-library differences. It reads committed Git blobs, not dirty or untracked
 files; the manifest and package README are read from that same commit.
@@ -46,6 +49,16 @@ selected public commit and creates a **draft** GitHub Release with the ZIP and c
 draft and publish it manually. No release is marked as the monorepo-wide latest release, and notes
 are ACT-specific rather than generated from unrelated project commits.
 
+Before **any public preview run or release tag**, record source-version checks, reuse clearance, and
+any additional required notices for the EN 301 549 excerpts and Nielsen heuristic definitions.
+Follow [the source inventory](../standards/sources.md); tests and attribution do not establish
+permission to redistribute. This prerequisite applies to downloadable workflow artifacts too.
+
+Ask a repository administrator to enforce a tag ruleset for `act-v*` that prevents updates and
+deletions, with no routine bypass, from tag creation through publication. The release job verifies
+that the remote tag still peels to the built commit, but that check cannot prevent subsequent tag
+changes. Do not publish without the protection in place.
+
 1. Merge the reviewed ACT changes into public `main`, including package tests.
 2. Select a version and tag the exact reviewed public `main` commit:
 
@@ -55,7 +68,18 @@ are ACT-specific rather than generated from unrelated project commits.
    ```
 
 3. Wait for validation/build and download the workflow artifact to inspect its ZIP and checksums.
-4. Review the draft release's version, source commit, assets, and ACT-only notes; publish manually.
+4. Review the draft release's version, source commit, assets, and ACT-only notes. Publish using an
+   explicit latest-release opt-out, rather than the web UI's default publish behavior:
+
+   ```sh
+   gh release edit act-v1.0.0 --repo microsoft/Microsoft-Accessibility --draft=false --latest=false
+   ```
+
+   For a prerelease tag such as `act-v1.0.0-rc.1`, retain the prerelease classification:
+
+   ```sh
+   gh release edit act-v1.0.0-rc.1 --repo microsoft/Microsoft-Accessibility --draft=false --prerelease --latest=false
+   ```
 
 Do not move published tags or replace existing release assets. Use a new version for corrections.
 The workflow has a read-only build job; only the tag-triggered release job can write releases. No

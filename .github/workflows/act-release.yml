@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     defaults:
       run:
         working-directory: Accessibility-Considerations-Toolkit
@@ -45,11 +46,12 @@ jobs:
           import os
           import re
           version = os.environ["VERSION"]
-          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?", version):
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?", version):
               raise SystemExit("Invalid ACT version")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"version={version}\n")
           PY
+          echo "commit=$(git --no-replace-objects rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Install validation dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Validate source and offline behavior
@@ -82,16 +84,33 @@ jobs:
         with:
           name: act-instructions
           path: package
+      - name: Verify the remote tag still identifies the built commit
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          refs=$(git ls-remote "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          actual=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ { peeled=$1 } !/\^\{\}$/ { direct=$1 } END { print peeled ? peeled : direct }')
+          if [ "$actual" != "$BUILT_COMMIT" ]; then
+            echo "::error::Release tag is missing or no longer identifies the built commit"
+            exit 1
+          fi
       - name: Create draft ACT release without replacing existing assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           cd package
           sha256sum --check SHA256SUMS
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
           gh release create "$TAG" "act-instructions-$VERSION.zip" SHA256SUMS \
-            --verify-tag --draft --latest=false \
+            --verify-tag --draft --latest=false "${prerelease[@]}" \
             --title "Accessibility Considerations Toolkit $VERSION" \
-            --notes "ACT instruction-only package built from public commit $GITHUB_SHA. Download the named ZIP and SHA256SUMS; automatic source archives contain the entire monorepo. Review this draft's assets and add ACT-specific change notes before publishing."
+            --notes "ACT instruction-only package built from public commit $BUILT_COMMIT. Download the named ZIP and SHA256SUMS; automatic source archives contain the entire monorepo. Review this draft's assets and add ACT-specific change notes before publishing. Publish with gh release edit $TAG --draft=false --latest=false, retaining the prerelease classification when applicable."

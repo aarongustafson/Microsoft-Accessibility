@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def git(root: Path, *args: str) -> bytes:
-    return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE)
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(root), *args], stderr=subprocess.PIPE,
+    )
 
 
 def safe_path(path: str) -> str:
@@ -35,21 +37,22 @@ def json_bytes(value: dict) -> bytes:
 
 
 def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?", version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?", version):
         raise ValueError("Version must be major.minor.patch with an optional prerelease suffix")
     root = root.resolve()
     commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode().strip()
-    prefix = git(root, "rev-parse", "--show-prefix").decode().strip()
+    prefix_bytes = git(root, "rev-parse", "--show-prefix").rstrip(b"\n")
+    prefix = prefix_bytes.decode("utf-8")
     entries = {}
     for entry in git(root, "ls-tree", "-rz", "--full-tree", commit).split(b"\0"):
         if not entry:
             continue
         metadata, raw_path = entry.split(b"\t", 1)
-        path = raw_path.decode("utf-8")
-        if not path.startswith(prefix):
+        if not raw_path.startswith(prefix_bytes):
             continue
+        path = raw_path[len(prefix_bytes):].decode("utf-8", errors="surrogateescape")
         mode, kind, oid = metadata.decode().split()
-        entries[safe_path(path[len(prefix):])] = (mode, kind, oid)
+        entries[path] = (mode, kind, oid)
 
     def read(path: str) -> bytes:
         safe_path(path)
@@ -61,7 +64,9 @@ def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
         return git(root, "cat-file", "blob", oid)
 
     policy = json.loads(read("instruction-package.json"))
-    if not isinstance(policy, dict) or set(policy) != {"version", "include", "readme", "required"}:
+    if not isinstance(policy, dict) or set(policy) != {
+        "version", "include", "readme", "required", "overrides",
+    }:
         raise ValueError("Invalid instruction package policy")
     if policy["version"] != 1:
         raise ValueError("Unsupported instruction package policy version")
@@ -71,6 +76,8 @@ def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
         for path in policy[key]:
             safe_path(path)
     safe_path(policy["readme"])
+    if not isinstance(policy["overrides"], dict):
+        raise ValueError("Package overrides must map destinations to source paths")
     files = {}
     for pattern in policy["include"]:
         matches = [
@@ -82,6 +89,11 @@ def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
             raise ValueError(f"Package pattern matches no files: {pattern}")
         for path in matches:
             files[path] = read(path)
+    for destination, source in policy["overrides"].items():
+        safe_path(destination)
+        if destination not in files:
+            raise ValueError(f"Package override destination not selected: {destination}")
+        files[destination] = read(source)
     if {"README.md", "provenance.json", "distribution.json"} & files.keys():
         raise ValueError("Package policy includes a generated destination")
     for path in policy["required"]:
