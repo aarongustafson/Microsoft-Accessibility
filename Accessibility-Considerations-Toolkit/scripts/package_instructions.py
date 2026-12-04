@@ -25,7 +25,7 @@ def git(root: Path, *args: str) -> bytes:
 def safe_path(path: str) -> str:
     if (
         not isinstance(path, str) or not path or "\\" in path or ":" in path
-        or any(ord(char) < 32 for char in path)
+        or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in path)
         or any(part in ("", ".", "..") or part.casefold() == ".git" for part in path.split("/"))
     ):
         raise ValueError(f"Unsafe package path: {path!r}")

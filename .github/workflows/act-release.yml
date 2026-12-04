@@ -5,6 +5,11 @@ on:
     tags:
       - 'act-v*'
   workflow_dispatch:
+    inputs:
+      distribute:
+        description: Request approval to upload a public preview ZIP
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      checksum: ${{ steps.package.outputs.checksum }}
     defaults:
       run:
         working-directory: Accessibility-Considerations-Toolkit
@@ -52,6 +58,11 @@ jobs:
               output.write(f"version={version}\n")
           PY
           echo "commit=$(git --no-replace-objects rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "## ACT distribution review"
+            echo "Built commit: $(git --no-replace-objects rev-parse HEAD)"
+            echo "Before approving act-public-distribution, record source-version checks, reuse clearance, and required notices for this commit in the approval comment or a linked durable record."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Install validation dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Validate source and offline behavior
@@ -60,6 +71,7 @@ jobs:
           python -m pytest tests/validate_structure.py tests -q
           CONSIDERATION_SOURCE=schema python -m pytest tests/test_schema_loading.py tests/test_prompt_safeguards.py tests/evals/sub_agents/test_per_heuristic_loading.py -q
       - name: Build instruction ZIP twice and compare
+        id: package
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -67,6 +79,35 @@ jobs:
           python scripts/package_instructions.py --version "$VERSION" --output "$RUNNER_TEMP/act-package-repeat"
           cmp "$RUNNER_TEMP/act-package/act-instructions-$VERSION.zip" "$RUNNER_TEMP/act-package-repeat/act-instructions-$VERSION.zip"
           (cd "$RUNNER_TEMP/act-package" && sha256sum --check SHA256SUMS)
+          echo "checksum=$(sha256sum "$RUNNER_TEMP/act-package/act-instructions-$VERSION.zip" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+  distribute:
+    if: github.event_name == 'push' || inputs.distribute == true
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: act-public-distribution
+      url: https://github.com/${{ github.repository }}/commit/${{ needs.build.outputs.commit }}
+    defaults:
+      run:
+        working-directory: Accessibility-Considerations-Toolkit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Rebuild approved snapshot and verify its tested checksum
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
+        run: |
+          python scripts/package_instructions.py --ref "$BUILT_COMMIT" --version "$VERSION" --output "$RUNNER_TEMP/act-package"
+          cd "$RUNNER_TEMP/act-package"
+          printf '%s  %s\n' "$CHECKSUM" "act-instructions-$VERSION.zip" | sha256sum --check -
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: act-instructions
@@ -75,7 +116,7 @@ jobs:
 
   draft-release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/act-v')
-    needs: build
+    needs: [build, distribute]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -91,7 +132,7 @@ jobs:
           BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           refs=$(git ls-remote "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")
-          actual=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ { peeled=$1 } !/\^\{\}$/ { direct=$1 } END { print peeled ? peeled : direct }')
+          actual=$(printf '%s\n' "$refs" | awk -v direct_ref="refs/tags/$TAG" -v peeled_ref="refs/tags/$TAG^{}" '$2 == peeled_ref { peeled=$1 } $2 == direct_ref { direct=$1 } END { print peeled ? peeled : direct }')
           if [ "$actual" != "$BUILT_COMMIT" ]; then
             echo "::error::Release tag is missing or no longer identifies the built commit"
             exit 1

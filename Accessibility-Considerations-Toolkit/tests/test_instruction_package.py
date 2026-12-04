@@ -145,6 +145,16 @@ def test_excluded_unsafe_and_non_utf8_paths_do_not_block_package(tmp_path, sourc
     assert not any("tests/" in path or "Sibling/" in path for path in result)
 
 
+def test_selected_non_utf8_path_fails_before_creating_output(tmp_path, sources):
+    sources["standards/\udcff.md"] = b"invalid filename"
+    repo = tmp_path / "repo"
+    commit = snapshot(repo, sources)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="Unsafe package path"):
+        package.build(repo, commit, "1.0.0", output)
+    assert not output.exists()
+
+
 def test_packaged_source_inventory_links_resolve(tmp_path, sources):
     import posixpath
     import re

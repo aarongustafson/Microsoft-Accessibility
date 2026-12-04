@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
+import shutil
 
 import pytest
 import yaml
@@ -16,6 +18,10 @@ RESOURCE = validate_structure.REPO_ROOT
 WORKFLOW = ROOT / ".github" / "workflows" / "act-validate.yml"
 INSTRUCTIONS = ROOT / ".github" / "instructions" / "act.instructions.md"
 SKILL = ROOT / ".github" / "skills" / "consideration-to-schema" / "SKILL.md"
+requires_bash = pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None,
+    reason="Executes GitHub Actions Bash steps with POSIX executable mocks",
+)
 
 
 def _frontmatter(path: Path) -> dict:
@@ -153,11 +159,25 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
     commands = "\n".join(step.get("run", "") for step in build["steps"])
     assert "git merge-base --is-ancestor HEAD origin/main" in commands
     assert build["outputs"]["commit"] == "${{ steps.version.outputs.commit }}"
+    assert build["outputs"]["checksum"] == "${{ steps.package.outputs.checksum }}"
     assert "cmp " in commands and "sha256sum --check SHA256SUMS" in commands
+    assert not any("upload-artifact@" in step.get("uses", "") for step in build["steps"])
+    distribution = workflow["jobs"]["distribute"]
+    assert workflow["on"]["workflow_dispatch"]["inputs"]["distribute"]["default"] == "false"
+    assert distribution["if"] == "github.event_name == 'push' || inputs.distribute == true"
+    assert distribution["needs"] == "build"
+    assert distribution["environment"]["name"] == "act-public-distribution"
+    assert distribution["environment"]["url"].endswith("/commit/${{ needs.build.outputs.commit }}")
+    assert distribution["steps"][0]["with"]["ref"] == "${{ needs.build.outputs.commit }}"
+    assert "permissions" not in distribution
+    rebuild = distribution["steps"][-2]
+    assert rebuild["env"]["CHECKSUM"] == "${{ needs.build.outputs.checksum }}"
+    assert 'sha256sum --check -' in rebuild["run"]
+    assert "upload-artifact@" in distribution["steps"][-1]["uses"]
     release = workflow["jobs"]["draft-release"]
     assert "github.event_name == 'push'" in release["if"]
     assert "refs/tags/act-v" in release["if"]
-    assert release["needs"] == "build"
+    assert release["needs"] == ["build", "distribute"]
     assert release["permissions"] == {"contents": "write"}
     publish = release["steps"][-1]
     verify = release["steps"][-2]
@@ -175,8 +195,10 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
                 assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
+@requires_bash
 @pytest.mark.parametrize(("peeled", "success"), [
     ("", True), ("a" * 40, True), ("b" * 40, False), ("missing", False),
+    ("suffix-only", False),
 ])
 def test_release_rejects_retargeted_or_missing_remote_tag(tmp_path, peeled, success):
     import os
@@ -187,12 +209,15 @@ def test_release_rejects_retargeted_or_missing_remote_tag(tmp_path, peeled, succ
     )
     command = workflow["jobs"]["draft-release"]["steps"][-2]["run"]
     commit = "a" * 40
-    if peeled == "missing":
+    if peeled in ("missing", "suffix-only"):
         refs = ""
     elif peeled:
         refs = f"{'c' * 40}\\trefs/tags/act-v1.0.0\\n{peeled}\\trefs/tags/act-v1.0.0^{{}}\\n"
     else:
         refs = f"{commit}\\trefs/tags/act-v1.0.0\\n"
+    if peeled != "missing":
+        refs += f"{commit}\\trefs/heads/extra/refs/tags/act-v1.0.0\\n"
+        refs += f"{'b' * 40}\\trefs/tags/extra/refs/tags/act-v1.0.0^{{}}\\n"
     mock = tmp_path / "git"
     mock.write_text("#!/bin/sh\nprintf '%b' \"$MOCK_REFS\"\n")
     mock.chmod(0o755)
@@ -203,6 +228,7 @@ def test_release_rejects_retargeted_or_missing_remote_tag(tmp_path, peeled, succ
     assert (result.returncode == 0) == success
 
 
+@requires_bash
 @pytest.mark.parametrize(("version", "prerelease"), [("1.0.0", False), ("1.0.0-rc.1", True)])
 def test_release_classifies_prereleases_without_promoting_latest(tmp_path, version, prerelease):
     import os
@@ -230,7 +256,8 @@ def test_release_classifies_prereleases_without_promoting_latest(tmp_path, versi
     assert "--draft" in args and "--latest=false" in args
 
 
-@pytest.mark.parametrize(("version", "success"), [("1.2.3-rc.1", True), ("١.2.3", False)])
+@requires_bash
+@pytest.mark.parametrize(("version", "success"), [("1.2.3-rc.1", True), ("\u0661.2.3", False)])
 def test_release_version_validation_rejects_non_ascii_digits(tmp_path, version, success):
     import os
     import subprocess
@@ -250,7 +277,34 @@ def test_release_version_validation_rejects_non_ascii_digits(tmp_path, version, 
     result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], env={
         **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "EVENT": "push",
         "REF_NAME": f"act-v{version}", "GITHUB_OUTPUT": str(output), "BUILT_COMMIT": "a" * 40,
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
     }, capture_output=True)
     assert (result.returncode == 0) == success
     if success:
         assert output.read_text().splitlines() == [f"version={version}", f"commit={'a' * 40}"]
+
+
+@requires_bash
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="Requires runner checksum utility")
+@pytest.mark.parametrize("changed", [False, True])
+def test_distribution_rebuild_must_match_tested_archive(tmp_path, changed):
+    import hashlib
+    import subprocess
+
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/act-release.yml").read_text(), Loader=yaml.BaseLoader,
+    )
+    command = workflow["jobs"]["distribute"]["steps"][-2]["run"]
+    mock = tmp_path / "python"
+    mock.write_text(
+        '#!/bin/sh\nmkdir "$RUNNER_TEMP/act-package"\n'
+        'printf "%s" "$CONTENT" > "$RUNNER_TEMP/act-package/act-instructions-$VERSION.zip"\n',
+    )
+    mock.chmod(0o755)
+    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], env={
+        **os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path), "VERSION": "1.0.0", "BUILT_COMMIT": "a" * 40,
+        "CHECKSUM": hashlib.sha256(b"tested").hexdigest(),
+        "CONTENT": "changed" if changed else "tested",
+    }, capture_output=True)
+    assert (result.returncode == 0) == (not changed)

@@ -44,30 +44,67 @@ ZIPs or their metadata to a public release.
 ## Public monorepo workflow
 
 The dedicated root workflow `.github/workflows/act-release.yml` builds and tests only ACT. Manual
-runs produce preview workflow artifacts, not releases. A tag matching `act-v*` validates the
-selected public commit and creates a **draft** GitHub Release with the ZIP and checksums. Review the
-draft and publish it manually. No release is marked as the monorepo-wide latest release, and notes
-are ACT-specific rather than generated from unrelated project commits.
+runs default to build-only: ZIPs are checked on the runner but are not uploaded. Select the
+`distribute` input to request a downloadable preview, not a release. A tag matching `act-v*`
+requests a **draft** GitHub Release. Both distribution paths wait for approval in the
+`act-public-distribution` environment before uploading any ZIP. The approved job checks out the
+exact tested commit, rebuilds without transferring an unapproved artifact, and verifies the tested
+ZIP checksum before upload. Review the draft and publish it manually. No release is marked as the
+monorepo-wide latest release, and notes are ACT-specific rather than generated from unrelated
+project commits.
 
-Before **any public preview run or release tag**, record source-version checks, reuse clearance, and
-any additional required notices for the EN 301 549 excerpts and Nielsen heuristic definitions.
+Before **any public artifact upload or release tag**, record source-version checks, reuse clearance,
+and any additional required notices for the EN 301 549 excerpts and Nielsen heuristic definitions.
 Follow [the source inventory](../standards/sources.md); tests and attribution do not establish
-permission to redistribute. This prerequisite applies to downloadable workflow artifacts too.
+permission to redistribute. Local and build-only previews do not require distribution approval.
 
-Ask a repository administrator to enforce a tag ruleset for `act-v*` that prevents updates and
-deletions, with no routine bypass, from tag creation through publication. The release job verifies
-that the remote tag still peels to the built commit, but that check cannot prevent subsequent tag
-changes. Do not publish without the protection in place.
+### Administrator setup (before enabling distribution)
+
+In the public repository's **Settings → Environments**, create `act-public-distribution`:
+
+1. Enable **Required reviewers** and select the ACT maintainer (or a maintainer team).
+2. Leave **Prevent self-review** unchecked so a sole maintainer can approve their own run.
+3. Disable administrator bypass of protection rules; approval, not bypass, is the normal path.
+4. Under deployment branches and tags, allow only the `main` branch and `act-v*` tags.
+5. Save and verify the required-reviewer rule before requesting any distribution run. Merely
+   referencing an environment in workflow YAML does not configure its protection; GitHub can
+   automatically create an unprotected environment if it is missing.
+
+The approval links to the exact built commit, also shown in the build job summary. Before clicking
+**Approve and deploy**, add an approval comment recording that SHA, source-version checks,
+redistribution clearance, and required notices, or link a durable clearance record covering them.
+For unchanged material, reference existing clearance and explain why it still applies to the
+packaged files. Each distribution run requires approval, but not a new rights review when the
+existing clearance remains applicable. This is a deliberate publishing checkpoint, not an
+independent second-person review.
+
+In **Settings → Rules → Rulesets**, configure two active tag rulesets targeting `act-v*`:
+
+- Restrict **creation** to trusted release maintainers through a narrowly scoped bypass role/team.
+  Those maintainers must independently verify that the selected commit is reachable from public
+  `main` before creating or pushing a tag.
+- Separately restrict **updates and deletions**, with no routine bypass, from creation through
+  publication. Keep the creator bypass out of this ruleset.
+
+A tag push executes the workflow from the tagged commit, so its `origin/main` check cannot
+independently establish that the workflow itself is trusted. The release job also verifies that the
+exact remote tag still peels to the built commit, but that check cannot prevent later tag changes.
+Do not distribute without the environment protection and tag rulesets in place.
+
+### Maintainer release steps
 
 1. Merge the reviewed ACT changes into public `main`, including package tests.
-2. Select a version and tag the exact reviewed public `main` commit:
+2. Fetch public `main`, independently verify the reviewed commit is reachable from it, and tag it:
 
    ```sh
+   git fetch origin main
+   git merge-base --is-ancestor <reviewed-public-commit> origin/main
    git tag -a act-v1.0.0 <reviewed-public-commit> -m "ACT 1.0.0"
    git push origin refs/tags/act-v1.0.0
    ```
 
-3. Wait for validation/build and download the workflow artifact to inspect its ZIP and checksums.
+3. Wait for validation/build, record clearance for the displayed commit, and approve the pending
+   `act-public-distribution` job. Download the resulting artifact and inspect its ZIP and checksums.
 4. Review the draft release's version, source commit, assets, and ACT-only notes. Publish using an
    explicit latest-release opt-out, rather than the web UI's default publish behavior:
 
