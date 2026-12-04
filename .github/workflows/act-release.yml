@@ -85,6 +85,8 @@ jobs:
     if: github.event_name == 'push' || inputs.distribute == true
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
     environment:
       name: act-public-distribution
       url: https://github.com/${{ github.repository }}/commit/${{ needs.build.outputs.commit }}
@@ -100,17 +102,20 @@ jobs:
         with:
           python-version: '3.12'
       - name: Rebuild approved snapshot and verify its tested checksum
+        id: package
         env:
           VERSION: ${{ needs.build.outputs.version }}
           BUILT_COMMIT: ${{ needs.build.outputs.commit }}
           CHECKSUM: ${{ needs.build.outputs.checksum }}
+          ARTIFACT_NAME: act-instructions-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           python scripts/package_instructions.py --ref "$BUILT_COMMIT" --version "$VERSION" --output "$RUNNER_TEMP/act-package"
           cd "$RUNNER_TEMP/act-package"
           printf '%s  %s\n' "$CHECKSUM" "act-instructions-$VERSION.zip" | sha256sum --check -
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: act-instructions
+          name: ${{ steps.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/act-package/*
           if-no-files-found: error
 
@@ -123,7 +128,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: act-instructions
+          name: ${{ needs.distribute.outputs.artifact_name }}
           path: package
       - name: Verify the remote tag still identifies the built commit
         env:

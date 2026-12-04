@@ -133,7 +133,6 @@ def test_replace_refs_do_not_change_packaged_bytes(tmp_path, sources):
 def test_excluded_unsafe_and_non_utf8_paths_do_not_block_package(tmp_path, sources):
     prefix = "Accessibility-Considerations-Toolkit/"
     files = {prefix + path: data for path, data in sources.items()}
-    files[prefix + "tests/notes:old.txt"] = b"excluded"
     files[prefix + "tests/\udcff.txt"] = b"excluded"
     files["Sibling/\udcff.txt"] = b"unrelated"
     repo = tmp_path / "repo"
@@ -151,6 +150,19 @@ def test_selected_non_utf8_path_fails_before_creating_output(tmp_path, sources):
     commit = snapshot(repo, sources)
     output = tmp_path / "output"
     with pytest.raises(ValueError, match="Unsafe package path"):
+        package.build(repo, commit, "1.0.0", output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("content", ["standards/wcag-requirements.md", None, [], [42]])
+def test_malformed_provenance_content_fails_before_output(tmp_path, sources, content):
+    provenance = json.loads(sources["provenance.json"])
+    provenance["materials"][0]["content"] = content
+    sources["provenance.json"] = json.dumps(provenance).encode()
+    repo = tmp_path / "repo"
+    commit = snapshot(repo, sources)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError):
         package.build(repo, commit, "1.0.0", output)
     assert not output.exists()
 

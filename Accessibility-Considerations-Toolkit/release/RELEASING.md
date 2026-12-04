@@ -53,6 +53,10 @@ ZIP checksum before upload. Review the draft and publish it manually. No release
 monorepo-wide latest release, and notes are ACT-specific rather than generated from unrelated
 project commits.
 
+Artifacts are named `act-instructions-<run-id>-<run-attempt>` so rerunning all jobs does not collide
+with an earlier upload. The distribution job exposes the actual uploaded name to the release job; a
+release-only retry continues to download that original artifact.
+
 Before **any public artifact upload or release tag**, record source-version checks, reuse clearance,
 and any additional required notices for the EN 301 549 excerpts and Nielsen heuristic definitions.
 Follow [the source inventory](../standards/sources.md); tests and attribution do not establish
@@ -97,10 +101,11 @@ Do not distribute without the environment protection and tag rulesets in place.
 2. Fetch public `main`, independently verify the reviewed commit is reachable from it, and tag it:
 
    ```sh
-   git fetch origin main
-   git merge-base --is-ancestor <reviewed-public-commit> origin/main
-   git tag -a act-v1.0.0 <reviewed-public-commit> -m "ACT 1.0.0"
-   git push origin refs/tags/act-v1.0.0
+   reviewed_commit=REPLACE_WITH_REVIEWED_COMMIT_SHA
+   git fetch origin refs/heads/main &&
+     git merge-base --is-ancestor "$reviewed_commit" FETCH_HEAD &&
+     git tag -a act-v1.0.0 "$reviewed_commit" -m "ACT 1.0.0" &&
+     git push origin refs/tags/act-v1.0.0
    ```
 
 3. Wait for validation/build, record clearance for the displayed commit, and approve the pending

@@ -174,11 +174,15 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
     assert rebuild["env"]["CHECKSUM"] == "${{ needs.build.outputs.checksum }}"
     assert 'sha256sum --check -' in rebuild["run"]
     assert "upload-artifact@" in distribution["steps"][-1]["uses"]
+    assert distribution["outputs"]["artifact_name"] == "${{ steps.package.outputs.artifact_name }}"
+    assert distribution["steps"][-1]["with"]["name"] == "${{ steps.package.outputs.artifact_name }}"
+    assert rebuild["env"]["ARTIFACT_NAME"] == "act-instructions-${{ github.run_id }}-${{ github.run_attempt }}"
     release = workflow["jobs"]["draft-release"]
     assert "github.event_name == 'push'" in release["if"]
     assert "refs/tags/act-v" in release["if"]
     assert release["needs"] == ["build", "distribute"]
     assert release["permissions"] == {"contents": "write"}
+    assert release["steps"][0]["with"]["name"] == "${{ needs.distribute.outputs.artifact_name }}"
     publish = release["steps"][-1]
     verify = release["steps"][-2]
     assert verify["env"]["BUILT_COMMIT"] == "${{ needs.build.outputs.commit }}"
@@ -306,5 +310,37 @@ def test_distribution_rebuild_must_match_tested_archive(tmp_path, changed):
         "RUNNER_TEMP": str(tmp_path), "VERSION": "1.0.0", "BUILT_COMMIT": "a" * 40,
         "CHECKSUM": hashlib.sha256(b"tested").hexdigest(),
         "CONTENT": "changed" if changed else "tested",
+        "ARTIFACT_NAME": "act-instructions-100-2", "GITHUB_OUTPUT": str(tmp_path / "output"),
     }, capture_output=True)
     assert (result.returncode == 0) == (not changed)
+    if not changed:
+        assert (tmp_path / "output").read_text() == "artifact_name=act-instructions-100-2\n"
+    else:
+        assert not (tmp_path / "output").exists()
+
+
+@requires_bash
+@pytest.mark.parametrize("failure", ["fetch", "merge-base", "tag", "none"])
+def test_documented_release_commands_stop_on_failure(tmp_path, failure):
+    import re
+    import subprocess
+
+    guide = (RESOURCE / "release/RELEASING.md").read_text()
+    command = next(block for block in re.findall(r"```sh\n(.*?)```", guide, re.S)
+                   if "reviewed_commit=" in block)
+    mock = tmp_path / "git"
+    mock.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$1" >> "$COMMANDS"\n'
+        'if [ "$1" = "$FAILURE" ]; then exit 1; fi\n',
+    )
+    mock.chmod(0o755)
+    log = tmp_path / "commands"
+    result = subprocess.run(["bash", "-c", command], env={
+        **os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "COMMANDS": str(log), "FAILURE": failure,
+    }, capture_output=True)
+    expected = ["fetch", "merge-base", "tag", "push"]
+    assert log.read_text().splitlines() == (
+        expected if failure == "none" else expected[:expected.index(failure) + 1]
+    )
+    assert (result.returncode == 0) == (failure == "none")

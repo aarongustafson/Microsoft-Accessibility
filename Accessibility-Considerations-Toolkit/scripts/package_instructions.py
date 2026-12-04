@@ -106,6 +106,10 @@ def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
     materials = []
     for material in provenance["materials"]:
         content = material["content"]
+        if not isinstance(content, list) or not content:
+            raise ValueError("Provenance content must be a non-empty list of paths")
+        for path in content:
+            safe_path(path)
         included = [path for path in content if path in files]
         if not included:
             continue
