@@ -157,7 +157,7 @@ def test_release_workflow_separates_preview_builds_from_draft_publication():
     assert build["defaults"]["run"]["working-directory"] == RESOURCE.name
     assert build["steps"][0]["with"]["persist-credentials"] == "false"
     commands = "\n".join(step.get("run", "") for step in build["steps"])
-    assert "git merge-base --is-ancestor HEAD origin/main" in commands
+    assert "git merge-base --is-ancestor HEAD refs/remotes/origin/main" in commands
     assert build["outputs"]["commit"] == "${{ steps.version.outputs.commit }}"
     assert build["outputs"]["checksum"] == "${{ steps.package.outputs.checksum }}"
     assert "cmp " in commands and "sha256sum --check SHA256SUMS" in commands
@@ -234,7 +234,8 @@ def test_release_rejects_retargeted_or_missing_remote_tag(tmp_path, peeled, succ
 
 @requires_bash
 @pytest.mark.parametrize(("version", "prerelease"), [("1.0.0", False), ("1.0.0-rc.1", True)])
-def test_release_classifies_prereleases_without_promoting_latest(tmp_path, version, prerelease):
+@pytest.mark.parametrize("status", ["404", "200", "403", "500", "network"])
+def test_release_checks_existing_tag_and_classifies_new_releases(tmp_path, version, prerelease, status):
     import os
     import subprocess
 
@@ -245,16 +246,31 @@ def test_release_classifies_prereleases_without_promoting_latest(tmp_path, versi
     (tmp_path / "package").mkdir()
     for name, body in (
         ("sha256sum", "exit 0"),
-        ("gh", "printf '%s\\n' \"$@\" > \"$ARGUMENTS\""),
+        ("gh", 'if [ "$1" = api ]; then\n'
+               '  printf "%s\\n" "$@" > "$API_ARGUMENTS"\n'
+               '  if [ "$STATUS" = network ]; then exit 1; fi\n'
+               '  printf "HTTP/2.0 %s\\n" "$STATUS"\n'
+               '  if [ "$STATUS" = 200 ]; then exit 0; else exit 1; fi\n'
+               'fi\nprintf "%s\\n" "$@" > "$ARGUMENTS"'),
     ):
         mock = tmp_path / name
         mock.write_text(f"#!/bin/sh\n{body}\n")
         mock.chmod(0o755)
     arguments = tmp_path / "arguments"
-    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=tmp_path, env={
+    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=tmp_path, env={
         **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ARGUMENTS": str(arguments),
         "VERSION": version, "TAG": f"act-v{version}", "BUILT_COMMIT": "a" * 40,
-    }, check=True)
+        "GH_REPO": "example/public", "RUNNER_TEMP": str(tmp_path), "STATUS": status,
+        "API_ARGUMENTS": str(tmp_path / "api-arguments"),
+    }, capture_output=True, text=True)
+    assert (tmp_path / "api-arguments").read_text().splitlines() == [
+        "api", "--include", f"repos/example/public/releases/tags/act-v{version}",
+    ]
+    assert (result.returncode == 0) == (status == "404")
+    if status != "404":
+        assert not arguments.exists()
+        assert ("upload only missing files" if status == "200" else "Could not establish") in result.stdout
+        return
     args = arguments.read_text().splitlines()
     assert ("--prerelease" in args) == prerelease
     assert "--draft" in args and "--latest=false" in args

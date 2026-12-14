@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import zipfile
 
@@ -88,6 +89,10 @@ def test_archive_is_reproducible_complete_and_instruction_only(tmp_path, sources
         assert item["requiredRepositoryNotice"] in files
     for path in json.loads(sources["instruction-package.json"])["required"]:
         assert path in files
+    heuristic_references = re.findall(r"`(h[0-9]+-[^`/]+\.md)`", files["heuristics/index.md"].decode())
+    assert heuristic_references, "Heuristic index must reference its per-heuristic files"
+    for reference in heuristic_references:
+        assert f"heuristics/{reference}" in files
 
 
 @pytest.mark.parametrize("failure", ["notice", "partial", "required", "symlink", "empty-pattern"])
@@ -164,6 +169,21 @@ def test_malformed_provenance_content_fails_before_output(tmp_path, sources, con
     output = tmp_path / "output"
     with pytest.raises(ValueError):
         package.build(repo, commit, "1.0.0", output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("inventory", [None, [], "invalid", 42])
+def test_non_object_provenance_reports_cli_error_without_output(tmp_path, sources, inventory, capsys, monkeypatch):
+    sources["provenance.json"] = json.dumps(inventory).encode()
+    repo = tmp_path / "repo"
+    snapshot(repo, sources)
+    output = tmp_path / "output"
+    monkeypatch.setattr(package, "ROOT", repo)
+    monkeypatch.setattr("sys.argv", [
+        "package_instructions.py", "--ref", "main", "--version", "1.0.0", "--output", str(output),
+    ])
+    assert package.main() == 1
+    assert capsys.readouterr().err == "Packaging failed: Unsupported provenance inventory\n"
     assert not output.exists()
 
 

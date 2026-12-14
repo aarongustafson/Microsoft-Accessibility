@@ -57,6 +57,13 @@ Artifacts are named `act-instructions-<run-id>-<run-attempt>` so rerunning all j
 with an earlier upload. The distribution job exposes the actual uploaded name to the release job; a
 release-only retry continues to download that original artifact.
 
+If a release for the exact tag already exists, the workflow stops rather than recreating it or
+replacing assets. This can happen when draft creation succeeds but an asset upload fails. Inspect
+the existing release and compare its commit and any uploaded files against the approved workflow
+artifact. For a matching draft, upload only missing files; do not overwrite existing files or
+automatically publish it. If the release is already published or any content differs, stop and
+investigate before making changes.
+
 Before **any public artifact upload or release tag**, record source-version checks, reuse clearance,
 and any additional required notices for the EN 301 549 excerpts and Nielsen heuristic definitions.
 Follow [the source inventory](../standards/sources.md); tests and attribution do not establish

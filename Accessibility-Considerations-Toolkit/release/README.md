@@ -17,6 +17,10 @@ considerations. Preserve [LICENSE.txt](LICENSE.txt), [provenance.json](provenanc
 adjacent third-party notices. Original content is MIT-licensed; adapted material has additional
 terms.
 
+When building prompts or other model context, always load those three safeguard documents together
+with consideration content, whether using Markdown or YAML. Shipping the files without loading them
+does not satisfy this requirement. This package does not include a loader that does it for you.
+
 For structured consumption, distribute topic YAML from [schemas/](schemas/) together with
 [\_shared-considerations.yaml](schemas/_shared-considerations.yaml). For elaborated documents,
 append applicable shared `strategies`, `interaction_contexts`, and `learning` entries whose IDs are

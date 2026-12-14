@@ -101,7 +101,10 @@ def package_files(root: Path, ref: str, version: str) -> dict[str, bytes]:
             raise ValueError(f"Required package file excluded: {path}")
     files["README.md"] = read(policy["readme"])
     provenance = json.loads(read("provenance.json"))
-    if provenance.get("schemaVersion") != 1 or not isinstance(provenance.get("materials"), list):
+    if (
+        not isinstance(provenance, dict) or provenance.get("schemaVersion") != 1
+        or not isinstance(provenance.get("materials"), list)
+    ):
         raise ValueError("Unsupported provenance inventory")
     materials = []
     for material in provenance["materials"]:
